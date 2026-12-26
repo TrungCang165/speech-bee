@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use std::{cell::RefCell, path::PathBuf};
-use tauri::async_runtime::block_on;
+use crate::runtime::block_on;
 
 /// Answers with `reply` and remembers what it was asked.
 struct FakeTranslator<F> {

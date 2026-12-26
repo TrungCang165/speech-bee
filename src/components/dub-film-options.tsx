@@ -7,6 +7,7 @@ import { DubTranslationOptions, DubVoiceOptions, OPTION_GROUPS } from "@/compone
 import { OptionSection } from "@/components/option-section";
 import { Button } from "@/components/ui/button";
 import type { Voice } from "@/lib/api";
+import { isTauri, pickFromServer } from "@/lib/bridge";
 import { hasSubtitles, hasVoice, RESULTS } from "@/lib/dub-result";
 import { describeSubtitles, describeTranslation, describeVoiceChoice } from "@/lib/dub-summary";
 import { type DubbingSettings, LANGUAGE_NAMES } from "@/lib/dubbing-api";
@@ -66,8 +67,21 @@ export function DubFilmOptions({ film, settings, voices, sample, episodes, onCha
     }
   };
   const chooseFolder = async () => {
-    const folder = await open({ directory: true });
-    if (folder) onMove(folder);
+    if (isTauri) {
+      const folder = await open({ directory: true });
+      if (folder) onMove(folder);
+      return;
+    }
+    try {
+      const folders = await pickFromServer({
+        title: "Chọn thư mục lưu video trên máy chủ",
+        directory: true,
+        initialPath: film.folder,
+      });
+      if (folders?.[0]) onMove(folders[0]);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    }
   };
 
   return (

@@ -28,7 +28,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf, Prefix},
 };
-use tauri::async_runtime::block_on;
+use crate::runtime::block_on;
 
 /// Made once for each project and kept, because every export needs them.
 pub const ORIGINAL: &str = "original.wav";

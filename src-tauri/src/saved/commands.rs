@@ -6,141 +6,220 @@ use super::{
     settings::Settings,
     transcripts::{SavedTranscript, TranscriptList},
     words::WordList,
-    Kind, Store,
+    Kind,
 };
-use crate::{commands::blocking, pronunciation::WordInput};
-use tauri::{AppHandle, Manager};
+use crate::{app_state::SharedState, commands::blocking, pronunciation::WordInput};
 
-#[tauri::command]
-pub async fn list_readings(app: AppHandle, limit: u32) -> Result<ReadingList, String> {
-    blocking(move || Ok(app.state::<Store>().readings(limit))).await
+pub async fn list_readings_core(state: SharedState, limit: u32) -> Result<ReadingList, String> {
+    blocking(move || Ok(state.store.readings(limit))).await
 }
 
-#[tauri::command]
-pub async fn open_reading(app: AppHandle, id: String) -> Result<ReadingDetails, String> {
-    blocking(move || app.state::<Store>().reading(&id)).await
+pub async fn open_reading_core(state: SharedState, id: String) -> Result<ReadingDetails, String> {
+    blocking(move || state.store.reading(&id)).await
 }
 
-/// Can be undone with `restore_readings` until `purge_readings` or the next start.
-#[tauri::command]
-pub async fn delete_readings(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
-    blocking(move || app.state::<Store>().mark_deleted(Kind::Reading, &ids)).await
+pub async fn delete_readings_core(state: SharedState, ids: Vec<String>) -> Result<(), String> {
+    blocking(move || state.store.mark_deleted(Kind::Reading, &ids)).await
 }
 
-#[tauri::command]
-pub async fn restore_readings(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
-    blocking(move || app.state::<Store>().restore(Kind::Reading, &ids)).await
+pub async fn restore_readings_core(state: SharedState, ids: Vec<String>) -> Result<(), String> {
+    blocking(move || state.store.restore(Kind::Reading, &ids)).await
 }
 
-/// Returns how many could not be deleted yet, because a file is in use.
-#[tauri::command]
-pub async fn purge_readings(app: AppHandle, ids: Vec<String>) -> Result<usize, String> {
-    blocking(move || app.state::<Store>().purge(Kind::Reading, &ids)).await
+pub async fn purge_readings_core(state: SharedState, ids: Vec<String>) -> Result<usize, String> {
+    blocking(move || state.store.purge(Kind::Reading, &ids)).await
 }
 
-#[tauri::command]
-pub async fn list_transcripts(app: AppHandle, limit: u32) -> Result<TranscriptList, String> {
-    blocking(move || Ok(app.state::<Store>().transcripts(limit))).await
+pub async fn list_transcripts_core(state: SharedState, limit: u32) -> Result<TranscriptList, String> {
+    blocking(move || Ok(state.store.transcripts(limit))).await
 }
 
-#[tauri::command]
-pub async fn open_transcript(app: AppHandle, id: String) -> Result<SavedTranscript, String> {
-    blocking(move || app.state::<Store>().transcript(&id)).await
+pub async fn open_transcript_core(state: SharedState, id: String) -> Result<SavedTranscript, String> {
+    blocking(move || state.store.transcript(&id)).await
 }
 
-/// Can be undone with `restore_transcripts` until `purge_transcripts` or the next start.
-#[tauri::command]
-pub async fn delete_transcripts(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
-    blocking(move || app.state::<Store>().mark_deleted(Kind::Transcript, &ids)).await
+pub async fn delete_transcripts_core(state: SharedState, ids: Vec<String>) -> Result<(), String> {
+    blocking(move || state.store.mark_deleted(Kind::Transcript, &ids)).await
 }
 
-#[tauri::command]
-pub async fn restore_transcripts(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
-    blocking(move || app.state::<Store>().restore(Kind::Transcript, &ids)).await
+pub async fn restore_transcripts_core(state: SharedState, ids: Vec<String>) -> Result<(), String> {
+    blocking(move || state.store.restore(Kind::Transcript, &ids)).await
 }
 
-/// Returns how many could not be deleted yet, because a file is in use.
-#[tauri::command]
-pub async fn purge_transcripts(app: AppHandle, ids: Vec<String>) -> Result<usize, String> {
-    blocking(move || app.state::<Store>().purge(Kind::Transcript, &ids)).await
+pub async fn purge_transcripts_core(state: SharedState, ids: Vec<String>) -> Result<usize, String> {
+    blocking(move || state.store.purge(Kind::Transcript, &ids)).await
 }
 
-#[tauri::command]
-pub async fn rename_reading(app: AppHandle, id: String, name: String) -> Result<(), String> {
-    blocking(move || app.state::<Store>().rename(Kind::Reading, &id, &name)).await
+pub async fn rename_reading_core(state: SharedState, id: String, name: String) -> Result<(), String> {
+    blocking(move || state.store.rename(Kind::Reading, &id, &name)).await
 }
 
-#[tauri::command]
-pub async fn rename_transcript(app: AppHandle, id: String, name: String) -> Result<(), String> {
-    blocking(move || app.state::<Store>().rename(Kind::Transcript, &id, &name)).await
+pub async fn rename_transcript_core(state: SharedState, id: String, name: String) -> Result<(), String> {
+    blocking(move || state.store.rename(Kind::Transcript, &id, &name)).await
 }
 
-#[tauri::command]
-pub async fn change_transcript(app: AppHandle, id: String, index: usize, text: String) -> Result<(), String> {
-    blocking(move || app.state::<Store>().change_transcript(&id, index, &text)).await
+pub async fn change_transcript_core(state: SharedState, id: String, index: usize, text: String) -> Result<(), String> {
+    blocking(move || state.store.change_transcript(&id, index, &text)).await
 }
 
-#[tauri::command]
-pub async fn list_words(app: AppHandle) -> Result<WordList, String> {
-    blocking(move || Ok(app.state::<Store>().word_list())).await
+pub async fn list_words_core(state: SharedState) -> Result<WordList, String> {
+    blocking(move || Ok(state.store.word_list())).await
 }
 
-/// Returns the new list.
-#[tauri::command]
-pub async fn save_word(app: AppHandle, word: WordInput) -> Result<WordList, String> {
+pub async fn save_word_core(state: SharedState, word: WordInput) -> Result<WordList, String> {
     blocking(move || {
-        let store = app.state::<Store>();
-        store.save_word(word)?;
-        Ok(store.word_list())
+        state.store.save_word(word)?;
+        Ok(state.store.word_list())
     })
     .await
 }
 
-/// Returns the new list. Words of the app stay in it, as they came with it.
-#[tauri::command]
-pub async fn delete_word(app: AppHandle, id: String) -> Result<WordList, String> {
+pub async fn delete_word_core(state: SharedState, id: String) -> Result<WordList, String> {
     blocking(move || {
-        let store = app.state::<Store>();
-        store.delete_word(&id)?;
-        Ok(store.word_list())
+        state.store.delete_word(&id)?;
+        Ok(state.store.word_list())
     })
     .await
 }
 
-#[tauri::command]
-pub async fn list_name_sets(app: AppHandle) -> Result<Vec<NameSet>, String> {
-    blocking(move || app.state::<Store>().name_sets()).await
+pub async fn list_name_sets_core(state: SharedState) -> Result<Vec<NameSet>, String> {
+    blocking(move || state.store.name_sets()).await
 }
 
-/// Takes the place of the one with the same name and language. Returns the new list.
-#[tauri::command]
-pub async fn save_name_set(app: AppHandle, set: NameSetInput) -> Result<Vec<NameSet>, String> {
+pub async fn save_name_set_core(state: SharedState, set: NameSetInput) -> Result<Vec<NameSet>, String> {
     blocking(move || {
-        let store = app.state::<Store>();
-        store.save_name_set(set)?;
-        store.name_sets()
+        state.store.save_name_set(set)?;
+        state.store.name_sets()
     })
     .await
 }
 
-/// Returns the new list.
-#[tauri::command]
-pub async fn delete_name_set(app: AppHandle, id: String) -> Result<Vec<NameSet>, String> {
+pub async fn delete_name_set_core(state: SharedState, id: String) -> Result<Vec<NameSet>, String> {
     blocking(move || {
-        let store = app.state::<Store>();
-        store.delete_name_set(&id)?;
-        store.name_sets()
+        state.store.delete_name_set(&id)?;
+        state.store.name_sets()
     })
     .await
 }
 
-/// Leaves alone what is `None`.
-#[tauri::command]
-pub async fn mark_voice(app: AppHandle, id: String, favorite: Option<bool>, hidden: Option<bool>) -> Result<(), String> {
-    blocking(move || app.state::<Store>().mark_voice(&id, favorite, hidden)).await
+pub async fn mark_voice_core(state: SharedState, id: String, favorite: Option<bool>, hidden: Option<bool>) -> Result<(), String> {
+    blocking(move || state.store.mark_voice(&id, favorite, hidden)).await
 }
 
-#[tauri::command]
-pub async fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
-    blocking(move || app.state::<Store>().save_settings(settings)).await
+pub async fn save_settings_core(state: SharedState, settings: Settings) -> Result<(), String> {
+    blocking(move || state.store.save_settings(settings)).await
 }
+
+#[cfg(feature = "desktop")]
+mod desktop {
+    use super::*;
+    use tauri::State;
+
+    #[tauri::command]
+    pub async fn list_readings(state: State<'_, SharedState>, limit: u32) -> Result<ReadingList, String> {
+        list_readings_core(state.inner().clone(), limit).await
+    }
+
+    #[tauri::command]
+    pub async fn open_reading(state: State<'_, SharedState>, id: String) -> Result<ReadingDetails, String> {
+        open_reading_core(state.inner().clone(), id).await
+    }
+
+    #[tauri::command]
+    pub async fn delete_readings(state: State<'_, SharedState>, ids: Vec<String>) -> Result<(), String> {
+        delete_readings_core(state.inner().clone(), ids).await
+    }
+
+    #[tauri::command]
+    pub async fn restore_readings(state: State<'_, SharedState>, ids: Vec<String>) -> Result<(), String> {
+        restore_readings_core(state.inner().clone(), ids).await
+    }
+
+    #[tauri::command]
+    pub async fn purge_readings(state: State<'_, SharedState>, ids: Vec<String>) -> Result<usize, String> {
+        purge_readings_core(state.inner().clone(), ids).await
+    }
+
+    #[tauri::command]
+    pub async fn list_transcripts(state: State<'_, SharedState>, limit: u32) -> Result<TranscriptList, String> {
+        list_transcripts_core(state.inner().clone(), limit).await
+    }
+
+    #[tauri::command]
+    pub async fn open_transcript(state: State<'_, SharedState>, id: String) -> Result<SavedTranscript, String> {
+        open_transcript_core(state.inner().clone(), id).await
+    }
+
+    #[tauri::command]
+    pub async fn delete_transcripts(state: State<'_, SharedState>, ids: Vec<String>) -> Result<(), String> {
+        delete_transcripts_core(state.inner().clone(), ids).await
+    }
+
+    #[tauri::command]
+    pub async fn restore_transcripts(state: State<'_, SharedState>, ids: Vec<String>) -> Result<(), String> {
+        restore_transcripts_core(state.inner().clone(), ids).await
+    }
+
+    #[tauri::command]
+    pub async fn purge_transcripts(state: State<'_, SharedState>, ids: Vec<String>) -> Result<usize, String> {
+        purge_transcripts_core(state.inner().clone(), ids).await
+    }
+
+    #[tauri::command]
+    pub async fn rename_reading(state: State<'_, SharedState>, id: String, name: String) -> Result<(), String> {
+        rename_reading_core(state.inner().clone(), id, name).await
+    }
+
+    #[tauri::command]
+    pub async fn rename_transcript(state: State<'_, SharedState>, id: String, name: String) -> Result<(), String> {
+        rename_transcript_core(state.inner().clone(), id, name).await
+    }
+
+    #[tauri::command]
+    pub async fn change_transcript(state: State<'_, SharedState>, id: String, index: usize, text: String) -> Result<(), String> {
+        change_transcript_core(state.inner().clone(), id, index, text).await
+    }
+
+    #[tauri::command]
+    pub async fn list_words(state: State<'_, SharedState>) -> Result<WordList, String> {
+        list_words_core(state.inner().clone()).await
+    }
+
+    #[tauri::command]
+    pub async fn save_word(state: State<'_, SharedState>, word: WordInput) -> Result<WordList, String> {
+        save_word_core(state.inner().clone(), word).await
+    }
+
+    #[tauri::command]
+    pub async fn delete_word(state: State<'_, SharedState>, id: String) -> Result<WordList, String> {
+        delete_word_core(state.inner().clone(), id).await
+    }
+
+    #[tauri::command]
+    pub async fn list_name_sets(state: State<'_, SharedState>) -> Result<Vec<NameSet>, String> {
+        list_name_sets_core(state.inner().clone()).await
+    }
+
+    #[tauri::command]
+    pub async fn save_name_set(state: State<'_, SharedState>, set: NameSetInput) -> Result<Vec<NameSet>, String> {
+        save_name_set_core(state.inner().clone(), set).await
+    }
+
+    #[tauri::command]
+    pub async fn delete_name_set(state: State<'_, SharedState>, id: String) -> Result<Vec<NameSet>, String> {
+        delete_name_set_core(state.inner().clone(), id).await
+    }
+
+    #[tauri::command]
+    pub async fn mark_voice(state: State<'_, SharedState>, id: String, favorite: Option<bool>, hidden: Option<bool>) -> Result<(), String> {
+        mark_voice_core(state.inner().clone(), id, favorite, hidden).await
+    }
+
+    #[tauri::command]
+    pub async fn save_settings(state: State<'_, SharedState>, settings: Settings) -> Result<(), String> {
+        save_settings_core(state.inner().clone(), settings).await
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub use desktop::*;

@@ -9,18 +9,53 @@ publish = false
 name = "speech_bee_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "speech-bee"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "speech-bee-server"
+path = "src/bin/speech-bee-server.rs"
+required-features = ["web"]
+
+[features]
+default = ["desktop"]
+desktop = [
+    "dep:tauri",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-single-instance",
+    "dep:tauri-plugin-updater",
+]
+web = [
+    "dep:axum",
+    "dep:tower",
+    "dep:tower-http",
+    "dep:tokio-stream",
+    "dep:tokio-util",
+    "dep:futures-util",
+    "dep:mime_guess",
+]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2.13", features = ["protocol-asset"] }
-tauri-plugin-dialog = "2"
+tauri = { version = "2.13", features = ["protocol-asset"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
 # Two running apps would change the same files under each other.
-tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2.14"
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2.14", optional = true }
+axum = { version = "0.8", features = ["multipart"], optional = true }
+tower = { version = "0.5", features = ["util"], optional = true }
+tower-http = { version = "0.6", features = ["fs", "cors"], optional = true }
+tokio-stream = { version = "0.1", features = ["sync"], optional = true }
+tokio-util = { version = "0.7", features = ["io"], optional = true }
+futures-util = { version = "0.3", optional = true }
+mime_guess = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "fs", "io-util", "net", "signal"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting"] }
@@ -39,21 +74,25 @@ quick-xml = "0.42"
 cfb = "0.14"
 encoding_rs = "0.8"
 unicode-normalization = "0.1"
-# Runs VietNote's punctuation model with the ONNX Runtime library that ships with the TTS engine,
-# and removes voices with another one, in a process of its own.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-19", "directml"] }
 realfft = "3.5"
 tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
 regex = "1"
 fancy-regex = "0.14"
-# Finished videos go to the recycle bin, so that a mistake can be undone. Only used in `dubbing/exports.rs`.
-trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
 fs4 = { version = "0.13", default-features = false, features = ["sync"] }
 
 [target.'cfg(windows)'.dependencies]
+# Runs VietNote's punctuation model with the ONNX Runtime library that ships with the TTS engine,
+# and removes voices with another one, in a process of its own.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-19", "directml"] }
+# Finished videos go to the recycle bin, so that a mistake can be undone. Only used in `dubbing/exports.rs`.
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
 win32job = "2"
 # Asks for the memory of the computer and its graphics cards, and keeps it awake during long work. The version Tauri uses.
 windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_System_Power", "Win32_System_SystemInformation"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-19"] }
+trash = "5.4"
 
 # Checking hundreds of megabytes takes minutes without optimisation.
 [profile.dev.package.sha2]

@@ -1,5 +1,5 @@
 /** Typed wrappers around the settings and word commands in `src-tauri/src/saved/commands.rs`. */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/bridge";
 import type { Clip } from "@/lib/api";
 import type { Settings } from "@/lib/settings";
 import type { Word } from "@/lib/word-list";

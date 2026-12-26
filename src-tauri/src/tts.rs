@@ -262,7 +262,7 @@ pub(crate) fn write_voice_file(file: &Path, contents: &[u8]) -> std::io::Result<
 mod tests {
     use super::*;
     use std::{net::TcpStream, path::Path};
-    use tauri::async_runtime::block_on;
+    use crate::runtime::block_on;
 
     #[test]
     fn renaming_a_voice_changes_nothing_else() {

@@ -9,11 +9,9 @@ use super::{
     stft::{Stft, BINS, EDGE, FRAMES, PIECE},
 };
 use crate::paths::DataRoot;
-use ort::{
-    ep::{directml::PerformancePreference, DirectML},
-    session::Session,
-    value::Tensor,
-};
+#[cfg(windows)]
+use ort::ep::{directml::PerformancePreference, DirectML};
+use ort::{session::Session, value::Tensor};
 use realfft::num_complex::Complex32;
 use std::{
     fs,
@@ -78,14 +76,16 @@ pub fn run_as_helper() -> Option<ExitCode> {
 fn load(runtime: &Path, model: &Path) -> Result<Session, String> {
     let failed = |e: &dyn std::fmt::Display| format!("không nạp được mô hình ({e})");
     let environment = ort::init_from(runtime).map_err(|e| failed(&e))?.with_telemetry(false).build().map_err(|e| failed(&e))?;
-    // Processors often have a small graphics unit too. Without any graphics card the processor does the work.
-    let card = DirectML::default().with_performance_preference(PerformancePreference::HighPerformance).build();
-    Session::builder(&environment)
+    let builder = Session::builder(&environment)
         .and_then(|b| Ok(b.with_intra_threads(6)?))
-        .and_then(|b| Ok(b.with_memory_pattern(false)?))
-        .and_then(|b| Ok(b.with_execution_providers([card])?))
-        .and_then(|mut b| b.commit_from_file(model))
-        .map_err(|e| failed(&e))
+        .and_then(|b| Ok(b.with_memory_pattern(false)?));
+    #[cfg(windows)]
+    let builder = {
+        // Processors often have a small graphics unit too. Without any graphics card the processor does the work.
+        let card = DirectML::default().with_performance_preference(PerformancePreference::HighPerformance).build();
+        builder.and_then(|b| Ok(b.with_execution_providers([card])?))
+    };
+    builder.and_then(|mut b| b.commit_from_file(model)).map_err(|e| failed(&e))
 }
 
 /// Replaces the spectrum of both channels by the one without voices.

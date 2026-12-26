@@ -1,7 +1,7 @@
 use super::*;
 use crate::text_chunks::split;
 use std::cell::{Cell, RefCell};
-use tauri::async_runtime::block_on;
+use crate::runtime::block_on;
 
 const RATE: u32 = 1000;
 

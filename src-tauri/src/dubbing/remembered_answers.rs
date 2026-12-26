@@ -52,7 +52,7 @@ impl<T: Translator> Translator for Remembered<'_, T> {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use tauri::async_runtime::block_on;
+    use crate::runtime::block_on;
 
     /// Fails the first time, and then answers with how often it was asked.
     struct Counting(Cell<usize>);

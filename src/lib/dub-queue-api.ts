@@ -1,6 +1,5 @@
 /** Typed wrappers around the Rust commands in `src-tauri/src/dubbing/queue_commands.rs`. */
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, listenEvent } from "./bridge.ts";
 import type { DubbingLanguage, DubbingSettings, DubbingStep, EpisodeOf, SubtitleSource } from "@/lib/dubbing-api";
 
 export interface QueueItem {
@@ -77,5 +76,5 @@ export const countWithoutNames = (id: string) => invoke<WithoutNames>("count_wit
 /** One that is being worked on gets them when its step is over. */
 export const shareNames = (id: string) => invoke<void>("share_names", { id });
 
-export const onDubbingQueue = (told: (queue: DubQueue) => void) => listen<DubQueue>("dubbing-queue", ({ payload }) => told(payload));
-export const onQueueProgress = (told: (progress: QueueProgress) => void) => listen<QueueProgress>("dubbing-queue-progress", ({ payload }) => told(payload));
+export const onDubbingQueue = (told: (queue: DubQueue) => void) => listenEvent<DubQueue>("dubbing-queue", told);
+export const onQueueProgress = (told: (progress: QueueProgress) => void) => listenEvent<QueueProgress>("dubbing-queue-progress", told);

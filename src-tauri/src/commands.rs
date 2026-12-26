@@ -1,11 +1,11 @@
 //! Commands the UI can call.
 
 use crate::{
-    activity::Activity,
+    app_state::SharedState,
     audio,
     document::{self, Document},
-    paths::{audio_cache, DataRoot},
     pronunciation::{checked_spoken, marked, Words},
+    runtime,
     saved::{
         checked_name,
         readings::{NewReading, Reading},
@@ -13,9 +13,9 @@ use crate::{
         Store,
     },
     speech::{self, SpeechProgress},
-    stt::{SttEngine, SttModel},
+    stt::SttModel,
     text_chunks::{self, Chunk},
-    tts::{TtsEngine, Voice, VoiceList},
+    tts::{Voice, VoiceList},
 };
 use serde::Serialize;
 use std::{
@@ -24,8 +24,6 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
-use tauri::{async_runtime::spawn_blocking, ipc::Channel, AppHandle, Manager, State};
-use tauri_plugin_dialog::DialogExt;
 
 /// Reference clip length the engine works with, in seconds. The small margin
 /// absorbs rounding in the waveform selection.
@@ -38,9 +36,9 @@ const MAX_SPEECH_CHARS: usize = 200_000;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppStatus {
-    data_folder: PathBuf,
-    tts_installed: bool,
-    stt_installed: Vec<SttModel>,
+    pub data_folder: PathBuf,
+    pub tts_installed: bool,
+    pub stt_installed: Vec<SttModel>,
 }
 
 /// An audio file inside the cache folder that the UI can play.
@@ -68,55 +66,48 @@ pub struct Speech {
     not_saved: Option<String>,
 }
 
-#[tauri::command]
-pub fn app_status(root: State<DataRoot>) -> AppStatus {
+pub fn app_status_core(state: &SharedState) -> AppStatus {
     AppStatus {
-        data_folder: root.path().to_path_buf(),
-        tts_installed: root.engine().is_file(),
-        stt_installed: SttModel::ALL.into_iter().filter(|m| m.is_installed(&root)).collect(),
+        data_folder: state.root.path().to_path_buf(),
+        tts_installed: state.root.engine().is_file(),
+        stt_installed: SttModel::ALL.into_iter().filter(|m| m.is_installed(&state.root)).collect(),
     }
 }
 
-#[tauri::command]
-pub async fn list_voices(app: AppHandle, activity: State<'_, Activity>, tts: State<'_, TtsEngine>) -> Result<VoiceList, String> {
-    let _busy = activity.begin().await;
-    let list = tts.voices().await?;
-    blocking(move || Ok(app.state::<Store>().with_voice_choices(list))).await
+pub async fn list_voices_core(state: SharedState) -> Result<VoiceList, String> {
+    let _busy = state.activity.begin().await;
+    let list = state.tts.voices().await?;
+    let shared = state.clone();
+    blocking(move || Ok(shared.store.with_voice_choices(list))).await
 }
 
 /// Reads the text part by part, and saves the result when `save_as` has the name of the voice. Returns `None` when `cancel_speech` was called meanwhile.
-#[tauri::command]
-pub async fn synthesize(
-    app: AppHandle,
-    activity: State<'_, Activity>,
-    tts: State<'_, TtsEngine>,
-    cancels: State<'_, SpeechCancels>,
+pub async fn synthesize_core(
+    state: SharedState,
     text: String,
     voice: String,
     speed: f64,
     save_as: Option<String>,
-    on_progress: Channel<SpeechProgress>,
+    on_progress: impl Fn(SpeechProgress) + Send + Sync,
 ) -> Result<Option<Speech>, String> {
-    let _busy = activity.begin().await;
+    let _busy = state.activity.begin().await;
     let started = Instant::now();
-    let cancels_before = cancels.0.load(Ordering::Relaxed);
+    let cancels_before = state.cancels.0.load(Ordering::Relaxed);
     if text.trim().chars().count() > MAX_SPEECH_CHARS {
         return Err("Văn bản quá dài để đọc một lần. Hãy chọn một phần rồi đọc.".into());
     }
-    let chunks = parts_to_read(&text, &words_now(&app).await?);
+    let chunks = parts_to_read(&text, &words_now(&state).await?);
     if chunks.is_empty() {
         return Err("Văn bản không có chữ nào để đọc.".into());
     }
-    let path = new_cache_file(&app)?;
-    let (tts, voice_id) = (&*tts, &voice);
+    let path = state.new_cache_file()?;
+    let (tts, voice_id) = (&state.tts, &voice);
     let summary = speech::read_aloud(
         &chunks,
         &path,
         |part| async move { tts.speak(&part, voice_id, speed as f32).await },
-        || cancels.0.load(Ordering::Relaxed) != cancels_before,
-        |progress| {
-            let _ = on_progress.send(progress);
-        },
+        || state.cancels.0.load(Ordering::Relaxed) != cancels_before,
+        |progress| on_progress(progress),
     )
     .await?;
     let Some(summary) = summary else {
@@ -133,7 +124,8 @@ pub async fn synthesize(
         elapsed_seconds,
         peaks: clip.peaks.clone(),
     });
-    blocking(move || Ok(Some(finish_speech(&app.state::<Store>(), clip, elapsed_seconds, new)))).await
+    let shared = state.clone();
+    blocking(move || Ok(Some(finish_speech(&shared.store, clip, elapsed_seconds, new)))).await
 }
 
 /// Words are replaced after the text was cut: a cut goes through spaces, also those between the marks of English words.
@@ -143,19 +135,17 @@ fn parts_to_read(text: &str, words: &Words) -> Vec<Chunk> {
 }
 
 /// How words are to be read, as the user has it at this moment.
-pub async fn words_now(app: &AppHandle) -> Result<Words, String> {
-    let app = app.clone();
-    blocking(move || Ok(app.state::<Store>().words())).await
+pub async fn words_now(state: &SharedState) -> Result<Words, String> {
+    let state = state.clone();
+    blocking(move || Ok(state.store.words())).await
 }
 
-/// Reads one word in a sentence, because some are read differently alone. The table is left out: this is for comparing
-/// a new way to read a word with the word as it is.
-#[tauri::command]
-pub async fn preview_word(app: AppHandle, activity: State<'_, Activity>, tts: State<'_, TtsEngine>, voice: String, text: String, english: bool) -> Result<Clip, String> {
-    let _busy = activity.begin().await;
+/// Reads one word in a sentence, because some are read differently alone.
+pub async fn preview_word_core(state: SharedState, voice: String, text: String, english: bool) -> Result<Clip, String> {
+    let _busy = state.activity.begin().await;
     let sentence = format!("Tôi đang nói về {} với bạn.", marked(&checked_spoken(&text)?, english));
-    let wav = tts.speak(&sentence, &voice, 1.0).await?;
-    let path = new_cache_file(&app)?;
+    let wav = state.tts.speak(&sentence, &voice, 1.0).await?;
+    let path = state.new_cache_file()?;
     blocking(move || keep_clip(path, &wav)).await
 }
 
@@ -175,15 +165,13 @@ fn finish_speech(store: &Store, mut clip: Clip, elapsed_seconds: f64, save: Opti
 }
 
 /// Takes effect when the part being read is finished, within a few seconds.
-#[tauri::command]
-pub fn cancel_speech(cancels: State<SpeechCancels>) {
-    cancels.0.fetch_add(1, Ordering::Relaxed);
+pub fn cancel_speech_core(state: &SharedState) {
+    state.cancels.0.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Converts any supported file to a WAV the UI can show and the engine can read.
-#[tauri::command]
-pub async fn prepare_reference(app: AppHandle, path: PathBuf) -> Result<Clip, String> {
-    let output = new_cache_file(&app)?;
+pub async fn prepare_reference_core(state: SharedState, path: PathBuf) -> Result<Clip, String> {
+    let output = state.new_cache_file()?;
     blocking(move || {
         let audio = audio::decode(&path)?;
         if audio.seconds() < 3.0 {
@@ -195,17 +183,8 @@ pub async fn prepare_reference(app: AppHandle, path: PathBuf) -> Result<Clip, St
     .await
 }
 
-#[tauri::command]
-pub async fn clone_voice(
-    app: AppHandle,
-    activity: State<'_, Activity>,
-    tts: State<'_, TtsEngine>,
-    name: String,
-    clip: PathBuf,
-    start: f64,
-    end: f64,
-) -> Result<Voice, String> {
-    let _busy = activity.begin().await;
+pub async fn clone_voice_core(state: SharedState, name: String, clip: PathBuf, start: f64, end: f64) -> Result<Voice, String> {
+    let _busy = state.activity.begin().await;
     let name = name.trim();
     if name.is_empty() {
         return Err("Hãy đặt tên cho giọng.".into());
@@ -213,8 +192,8 @@ pub async fn clone_voice(
     if !CLIP_SECONDS.contains(&(end - start)) {
         return Err("Đoạn mẫu cần dài từ 3 đến 8 giây.".into());
     }
-    let source = cached(&app, &clip)?;
-    let cropped = new_cache_file(&app)?;
+    let source = clip_in(&[state.audio_cache()], &clip)?;
+    let cropped = state.new_cache_file()?;
     let wav = blocking(move || {
         let audio = audio::decode(&source)?;
         audio::write_wav(&cropped, audio.slice(start, end), audio.sample_rate)?;
@@ -224,36 +203,36 @@ pub async fn clone_voice(
     })
     .await?;
     let id = format!("giong_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-    let voice = tts.clone_voice(&id, name, wav).await?;
-    keep_own_voice(&app, tts.own_voices(), id).await;
+    let voice = state.tts.clone_voice(&id, name, wav).await?;
+    keep_own_voice(&state, state.tts.own_voices(), id).await;
     Ok(voice)
 }
 
 /// The voice itself is fine when this fails, and the next start tries again.
-async fn keep_own_voice(app: &AppHandle, folder: PathBuf, id: String) {
-    let app = app.clone();
-    let _ = blocking(move || app.state::<Store>().keep_own_voice(&folder, &id)).await;
+async fn keep_own_voice(state: &SharedState, folder: PathBuf, id: String) {
+    let state = state.clone();
+    let _ = blocking(move || state.store.keep_own_voice(&folder, &id)).await;
 }
 
 /// Without a name, a voice of the engine gets its own one back.
-#[tauri::command]
-pub async fn rename_voice(app: AppHandle, activity: State<'_, Activity>, tts: State<'_, TtsEngine>, id: String, name: String) -> Result<(), String> {
-    let _busy = activity.begin().await;
+pub async fn rename_voice_core(state: SharedState, id: String, name: String) -> Result<(), String> {
+    let _busy = state.activity.begin().await;
     let name = checked_name(&name)?;
-    if tts.is_own(&id)? {
-        tts.rename_voice(&id, &name.ok_or("Hãy đặt tên cho giọng.")?)?;
-        keep_own_voice(&app, tts.own_voices(), id).await;
+    if state.tts.is_own(&id)? {
+        state.tts.rename_voice(&id, &name.ok_or("Hãy đặt tên cho giọng.")?)?;
+        keep_own_voice(&state, state.tts.own_voices(), id).await;
         return Ok(());
     }
-    blocking(move || app.state::<Store>().name_voice(&id, name.as_deref())).await
+    let shared = state.clone();
+    blocking(move || shared.store.name_voice(&id, name.as_deref())).await
 }
 
-#[tauri::command]
-pub async fn delete_voice(app: AppHandle, activity: State<'_, Activity>, tts: State<'_, TtsEngine>, id: String) -> Result<(), String> {
-    let _busy = activity.begin().await;
-    tts.delete_voice(&id).await?;
+pub async fn delete_voice_core(state: SharedState, id: String) -> Result<(), String> {
+    let _busy = state.activity.begin().await;
+    state.tts.delete_voice(&id).await?;
     // The voice is gone either way. A row left behind belongs to nothing.
-    let _ = blocking(move || app.state::<Store>().forget_voice(&id)).await;
+    let shared = state.clone();
+    let _ = blocking(move || shared.store.forget_voice(&id)).await;
     Ok(())
 }
 
@@ -267,20 +246,17 @@ pub struct Transcribed {
     not_saved: Option<String>,
 }
 
-#[tauri::command]
-pub async fn transcribe(
-    app: AppHandle,
-    activity: State<'_, Activity>,
+pub async fn transcribe_core(
+    state: SharedState,
     path: PathBuf,
     model: SttModel,
-    on_progress: Channel<f64>,
+    on_progress: impl Fn(f64) + Send + Sync + 'static,
 ) -> Result<Transcribed, String> {
-    let _busy = activity.begin().await;
+    let _busy = state.activity.begin().await;
+    let shared = state.clone();
     blocking(move || {
-        let transcript = app.state::<SttEngine>().transcribe(&app.state::<DataRoot>(), model, &path, |done| {
-            let _ = on_progress.send(done);
-        })?;
-        let kept = app.state::<Store>().keep_transcript(&path, model, &transcript);
+        let transcript = shared.stt.transcribe(&shared.root, model, &path, |done| on_progress(done))?;
+        let kept = shared.store.keep_transcript(&path, model, &transcript);
         let not_saved = kept.as_ref().err().cloned();
         let (id, created_at) = kept.unwrap_or_default();
         Ok(Transcribed { saved: SavedTranscript { id, created_at, name: None, path, model, source_exists: true, transcript }, not_saved })
@@ -289,39 +265,13 @@ pub async fn transcribe(
 }
 
 /// Gets the text out of a Word or plain text file the user opened or dropped.
-#[tauri::command]
-pub async fn read_document(path: PathBuf) -> Result<Document, String> {
+pub async fn read_document_core(path: PathBuf) -> Result<Document, String> {
     blocking(move || document::read(&path)).await
 }
 
-/// Asks where to save a generated clip, saved in the app or not. Returns false when cancelled.
-#[tauri::command]
-pub async fn export_audio(app: AppHandle, clip: PathBuf, file_name: String) -> Result<bool, String> {
-    let source = clip_in(&[app.state::<Store>().sounds(), audio_cache(&app).map_err(|e| e.to_string())?], &clip)?;
-    blocking(move || save_with_dialog(&app, &file_name, "WAV", "wav", |to| fs::copy(&source, to).map(drop))).await
-}
-
-#[tauri::command]
-pub async fn export_text(app: AppHandle, text: String, file_name: String) -> Result<bool, String> {
-    blocking(move || save_with_dialog(&app, &file_name, "Văn bản", "txt", |to| fs::write(to, &text))).await
-}
-
-fn save_with_dialog(app: &AppHandle, file_name: &str, label: &str, extension: &str, write: impl Fn(&Path) -> std::io::Result<()>) -> Result<bool, String> {
-    let Some(chosen) = app.dialog().file().set_file_name(file_name).add_filter(label, &[extension]).blocking_save_file() else {
-        return Ok(false);
-    };
-    let chosen = chosen.into_path().map_err(|e| format!("Đường dẫn không hợp lệ: {e}"))?;
-    write(&chosen).map_err(|e| format!("Không lưu được tệp: {e}"))?;
-    Ok(true)
-}
-
-pub fn new_cache_file(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = audio_cache(app).map_err(|e| e.to_string())?;
-    Ok(dir.join(format!("{}.wav", uuid::Uuid::new_v4())))
-}
-
-fn cached(app: &AppHandle, clip: &Path) -> Result<PathBuf, String> {
-    clip_in(&[audio_cache(app).map_err(|e| e.to_string())?], clip)
+/// Resolves a clip path to a file inside the saved readings or audio cache folders.
+pub fn resolve_export_audio(state: &SharedState, clip: &Path) -> Result<PathBuf, String> {
+    clip_in(&[state.store.sounds(), state.audio_cache()], clip)
 }
 
 /// Resolves a path from the UI to a file in one of the folders, ignoring any folder part.
@@ -332,7 +282,7 @@ pub fn clip_in(folders: &[PathBuf], clip: &Path) -> Result<PathBuf, String> {
 }
 
 pub async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    spawn_blocking(work).await.map_err(|e| format!("Tác vụ dừng đột ngột: {e}"))?
+    runtime::spawn_blocking(work).await.map_err(|e| format!("Tác vụ dừng đột ngột: {e}"))?
 }
 
 /// Shows a file in Explorer: selected in its folder with the option `/select,`, or opened in its own program without one.
@@ -348,6 +298,104 @@ pub fn explore(file: &Path, option: &str) -> Result<(), String> {
     let _ = (file, option);
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+mod desktop {
+    use super::*;
+    use tauri::{ipc::Channel, AppHandle, State};
+    use tauri_plugin_dialog::DialogExt;
+
+    #[tauri::command]
+    pub fn app_status(state: State<SharedState>) -> AppStatus {
+        app_status_core(&state)
+    }
+
+    #[tauri::command]
+    pub async fn list_voices(state: State<'_, SharedState>) -> Result<VoiceList, String> {
+        list_voices_core(state.inner().clone()).await
+    }
+
+    #[tauri::command]
+    pub async fn synthesize(
+        state: State<'_, SharedState>,
+        text: String,
+        voice: String,
+        speed: f64,
+        save_as: Option<String>,
+        on_progress: Channel<SpeechProgress>,
+    ) -> Result<Option<Speech>, String> {
+        synthesize_core(state.inner().clone(), text, voice, speed, save_as, move |p| {
+            let _ = on_progress.send(p);
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn preview_word(state: State<'_, SharedState>, voice: String, text: String, english: bool) -> Result<Clip, String> {
+        preview_word_core(state.inner().clone(), voice, text, english).await
+    }
+
+    #[tauri::command]
+    pub fn cancel_speech(state: State<SharedState>) {
+        cancel_speech_core(&state);
+    }
+
+    #[tauri::command]
+    pub async fn prepare_reference(state: State<'_, SharedState>, path: PathBuf) -> Result<Clip, String> {
+        prepare_reference_core(state.inner().clone(), path).await
+    }
+
+    #[tauri::command]
+    pub async fn clone_voice(state: State<'_, SharedState>, name: String, clip: PathBuf, start: f64, end: f64) -> Result<Voice, String> {
+        clone_voice_core(state.inner().clone(), name, clip, start, end).await
+    }
+
+    #[tauri::command]
+    pub async fn rename_voice(state: State<'_, SharedState>, id: String, name: String) -> Result<(), String> {
+        rename_voice_core(state.inner().clone(), id, name).await
+    }
+
+    #[tauri::command]
+    pub async fn delete_voice(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+        delete_voice_core(state.inner().clone(), id).await
+    }
+
+    #[tauri::command]
+    pub async fn transcribe(state: State<'_, SharedState>, path: PathBuf, model: SttModel, on_progress: Channel<f64>) -> Result<Transcribed, String> {
+        transcribe_core(state.inner().clone(), path, model, move |done| {
+            let _ = on_progress.send(done);
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn read_document(path: PathBuf) -> Result<Document, String> {
+        read_document_core(path).await
+    }
+
+    #[tauri::command]
+    pub async fn export_audio(app: AppHandle, state: State<'_, SharedState>, clip: PathBuf, file_name: String) -> Result<bool, String> {
+        let source = resolve_export_audio(&state, &clip)?;
+        blocking(move || save_with_dialog(&app, &file_name, "WAV", "wav", |to| fs::copy(&source, to).map(drop))).await
+    }
+
+    #[tauri::command]
+    pub async fn export_text(app: AppHandle, text: String, file_name: String) -> Result<bool, String> {
+        blocking(move || save_with_dialog(&app, &file_name, "Văn bản", "txt", |to| fs::write(to, &text))).await
+    }
+
+    fn save_with_dialog(app: &AppHandle, file_name: &str, label: &str, extension: &str, write: impl Fn(&Path) -> std::io::Result<()>) -> Result<bool, String> {
+        let Some(chosen) = app.dialog().file().set_file_name(file_name).add_filter(label, &[extension]).blocking_save_file() else {
+            return Ok(false);
+        };
+        let chosen = chosen.into_path().map_err(|e| format!("Đường dẫn không hợp lệ: {e}"))?;
+        write(&chosen).map_err(|e| format!("Không lưu được tệp: {e}"))?;
+        Ok(true)
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub use desktop::*;
 
 #[cfg(test)]
 mod tests {

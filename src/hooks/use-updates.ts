@@ -1,7 +1,7 @@
-import { getVersion } from "@tauri-apps/api/app";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useStoredState } from "@/hooks/use-stored-state";
+import { getAppVersion, isTauri } from "@/lib/bridge";
 import {
   type AiComponent,
   type AppUpdate,
@@ -142,10 +142,10 @@ export function useUpdates(autoCheck: boolean, onAiInstalled: () => void): Updat
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    void getVersion().then(setAppVersion);
+    void getAppVersion().then(setAppVersion);
     loadComponents().catch((e: unknown) => setError({ kind: "ai", message: errorMessage(e) }));
     // Without a network this stays quiet: the user did not ask for it.
-    if (autoCheck) {
+    if (autoCheck && isTauri) {
       lookForApp().then(
         (update) => update && !asked.current && showNotice(true),
         () => undefined,

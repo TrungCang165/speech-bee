@@ -1,6 +1,7 @@
 //! Locates the TTS engine and the STT models on disk.
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Manager};
 
 #[cfg(windows)]
@@ -20,19 +21,29 @@ const ONNX_RUNTIME_FILE: &str = "libonnxruntime.so";
 pub struct DataRoot(PathBuf);
 
 impl DataRoot {
-    /// Looks, in order, at `SPEECH_BEE_HOME`, at every folder above the
-    /// executable (covers the installed app and running from the source tree),
-    /// then falls back to the per-user data folder. The engine folder counts even
-    /// without the engine in it: that is an installation waiting for its downloads.
-    pub fn locate(app: &AppHandle) -> tauri::Result<Self> {
+    /// Looks, in order, at `SPEECH_BEE_HOME`, at every folder above `exe`
+    /// (covers the installed app and running from the source tree),
+    /// then falls back to `fallback` (the per-user data folder).
+    pub fn locate_from(exe: &Path, fallback: &Path) -> Self {
         if let Some(home) = std::env::var_os("SPEECH_BEE_HOME") {
-            return Ok(Self(home.into()));
+            return Self(home.into());
         }
-        let exe = tauri::process::current_binary(&app.env())?;
         if let Some(found) = exe.ancestors().skip(1).find(|dir| engine_folder_in(dir).is_dir()) {
-            return Ok(Self(found.to_path_buf()));
+            return Self(found.to_path_buf());
         }
-        Ok(Self(app.path().app_local_data_dir()?))
+        if let Ok(cwd) = std::env::current_dir() {
+            if let Some(found) = cwd.ancestors().find(|dir| engine_folder_in(dir).is_dir()) {
+                return Self(found.to_path_buf());
+            }
+        }
+        Self(fallback.to_path_buf())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn locate(app: &AppHandle) -> tauri::Result<Self> {
+        let exe = tauri::process::current_binary(&app.env())?;
+        let data = app.path().app_local_data_dir()?;
+        Ok(Self::locate_from(&exe, &data))
     }
 
     #[cfg(test)]
@@ -58,6 +69,27 @@ impl DataRoot {
     }
 }
 
+/// Default per-user data folder for standalone web server mode (same folder as the desktop app on Windows).
+pub fn default_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("SPEECH_BEE_DATA_DIR") {
+        return dir.into();
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local).join("vn.speechbee.desktop");
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+            return PathBuf::from(xdg).join("vn.speechbee.desktop");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".local").join("share").join("vn.speechbee.desktop");
+        }
+    }
+    PathBuf::from("data")
+}
+
 fn engine_folder_in(root: &Path) -> PathBuf {
     root.join("engines").join("vieneu")
 }
@@ -71,11 +103,13 @@ pub fn onnx_runtime_in(root: &Path) -> PathBuf {
 }
 
 /// One folder for each video being dubbed. Not in the cache, because the work on them goes on after a restart.
+#[cfg(feature = "desktop")]
 pub fn dubbing_projects(app: &AppHandle) -> tauri::Result<PathBuf> {
     Ok(app.path().app_local_data_dir()?.join("dubbing"))
 }
 
 /// Generated and prepared audio, the only folder the UI may read from, apart from videos the user picks.
+#[cfg(feature = "desktop")]
 pub fn audio_cache(app: &AppHandle) -> tauri::Result<PathBuf> {
     Ok(app.path().app_cache_dir()?.join("audio"))
 }

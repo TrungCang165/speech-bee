@@ -449,7 +449,7 @@ mod tests {
     use super::*;
     use crate::dubbing::{edit::LineChange, project::{Kind, Line}};
 
-    use tauri::async_runtime::block_on;
+    use crate::runtime::block_on;
 
     struct TempLibrary(Library);
 

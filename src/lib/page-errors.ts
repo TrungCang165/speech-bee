@@ -1,5 +1,5 @@
 /** Sends errors nobody handled to the log of the app: without a console the user could not see or report them. */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/bridge";
 
 /** An error that comes back with every frame would fill the log. */
 const MOST = 50;

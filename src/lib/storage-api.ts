@@ -1,5 +1,6 @@
 /** Rust commands in `src-tauri/src/storage.rs`. */
-import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
+import { getCachedBootstrap, invoke, isWeb } from "@/lib/bridge";
 import type { StorageItem } from "@/lib/storage-items";
 
 export interface StorageUsage {
@@ -14,4 +15,11 @@ export interface StorageUsage {
 }
 
 export const storageUsage = () => invoke<StorageUsage>("storage_usage");
-export const showDataFolder = () => invoke<void>("show_data_folder");
+export async function showDataFolder(): Promise<void> {
+  if (isWeb) {
+    const folder = getCachedBootstrap()?.dataFolder;
+    toast.info(folder ? `Thư mục dữ liệu trên máy chủ: ${folder}` : "Thư mục dữ liệu nằm trên máy chủ Speech Bee.");
+    return;
+  }
+  return invoke<void>("show_data_folder");
+}

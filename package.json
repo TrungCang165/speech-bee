@@ -14,7 +14,10 @@
     "check-updates": "node scripts/check-ai-updates.mjs",
     "create-signing-key": "node scripts/create-signing-key.mjs",
     "package": "node scripts/package-windows.mjs",
-    "release": "node scripts/release-windows.mjs"
+    "release": "node scripts/release-windows.mjs",
+    "web:build": "npm run build && cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --features web --bin speech-bee-server",
+    "web:server": "cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features web --bin speech-bee-server --",
+    "web:server:release": "cargo run --release --manifest-path src-tauri/Cargo.toml --no-default-features --features web --bin speech-bee-server --"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.3.2",

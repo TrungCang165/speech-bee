@@ -3,21 +3,17 @@
 use super::{
     film::renew,
     job::Job,
-    library::{overall, Library},
+    library::overall,
     project::{Line, Project, Step},
-    studio::{undo_missing, Studio},
+    studio::undo_missing,
 };
-use crate::{saved::Store, stay_awake::StayAwake, tts::TtsEngine};
+use crate::{app_state::SharedState, stay_awake::StayAwake};
 use serde::Serialize;
 use std::{
     cell::{Cell, RefCell},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
-};
-use tauri::{
-    window::{ProgressBarState, ProgressBarStatus},
-    AppHandle, Manager, UserAttentionType,
 };
 
 /// A line that was just translated.
@@ -50,13 +46,13 @@ pub struct Run<'a> {
 
 /// Does what is left up to `last`, but no more than is approved. `prepare` changes the project first. Returns `None`
 /// when the job was cancelled; what was done until then is saved.
-pub fn work(app: &AppHandle, run: &Run, on_progress: impl Fn(DubbingProgress), prepare: impl FnOnce(&mut Project)) -> Result<Option<Project>, String> {
+pub fn work(state: &SharedState, run: &Run, on_progress: impl Fn(DubbingProgress), prepare: impl FnOnce(&mut Project)) -> Result<Option<Project>, String> {
     let _awake = StayAwake::new();
-    let projects = &app.state::<Library>().projects;
-    let (studio, tts) = (app.state::<Studio>(), app.state::<TtsEngine>());
+    let projects = &state.library.projects;
+    let (studio, tts) = (&state.studio, &state.tts);
     let mut project = Project::open(projects, run.id)?;
     // The film can get another name at any time, also from here on.
-    renew(&app.state::<Store>(), &mut project);
+    renew(&state.store, &mut project);
     prepare(&mut project);
     project.translate_missing();
     // Also when the work will stop for the review: nobody should correct a thousand lines in vain.
@@ -76,13 +72,13 @@ pub fn work(app: &AppHandle, run: &Run, on_progress: impl Fn(DubbingProgress), p
     let sent = Cell::new(None);
     let latest = RefCell::new(Vec::new());
     let old: Vec<_> = project.lines.iter().map(|line| !line.needs_translation()).collect();
-    let taskbar = Taskbar(app);
+    let taskbar = Taskbar(state);
     let report = |step, step_share: f64| {
         let share = overall(&steps, language, draws_subtitles, step, step_share);
         let now = (step, (share * 200.0) as u32, (step_share * 100.0) as u32);
         if sent.replace(Some(now)) != Some(now) {
             let latest = if step == Step::Translate { latest.borrow().clone() } else { Vec::new() };
-            taskbar.show(ProgressBarStatus::Normal, Some((share * 100.0) as u64));
+            taskbar.show(Some((share * 100.0) as u64));
             on_progress(DubbingProgress { step, step_share, share, latest });
         }
     };
@@ -92,12 +88,12 @@ pub fn work(app: &AppHandle, run: &Run, on_progress: impl Fn(DubbingProgress), p
         *latest.borrow_mut() = said.map(|(_, line)| Said { en: line.en.clone(), vi: line.vi.clone() }).collect();
     };
     // Taken once: all lines of one run are read by the same words.
-    let words = app.state::<Store>().words();
-    let go_on = |project: &mut Project, last| studio.work(project, last, &tts, &words, run.job, &report, &remember);
+    let words = state.store.words();
+    let go_on = |project: &mut Project, last| studio.work(project, last, tts, &words, run.job, &report, &remember);
     let looks_again = last == Step::Write && project.film.is_some() || run.before_writing.is_some();
     let checked = if looks_again {
         go_on(&mut project, last.min(Step::Mix)).and_then(|()| {
-            renew(&app.state::<Store>(), &mut project);
+            renew(&state.store, &mut project);
             run.before_writing.map_or(Ok(()), |check| check(&mut project))
         })
     } else {
@@ -111,7 +107,7 @@ pub fn work(app: &AppHandle, run: &Run, on_progress: impl Fn(DubbingProgress), p
     // Whoever gave the film its name could not change this project meanwhile.
     if let Ok(mut saved) = Project::open(projects, run.id) {
         // When this fails, the next start of the app does it.
-        if renew(&app.state::<Store>(), &mut saved) && saved.save(projects).is_ok() {
+        if renew(&state.store, &mut saved) && saved.save(projects).is_ok() {
             return worked.map(|project| project.map(|_| saved));
         }
     }
@@ -120,20 +116,20 @@ pub fn work(app: &AppHandle, run: &Run, on_progress: impl Fn(DubbingProgress), p
 
 /// Stops the translator when reading ahead was cancelled: whatever that was for may not use it, and it fills most of the
 /// graphics card. Tries again as long as something else runs.
-pub fn rest_later(app: &AppHandle) {
+pub fn rest_later(state: &SharedState) {
     /// After this time nobody is likely to need it again.
     const AFTER: Duration = Duration::from_secs(10);
     static WAITS: AtomicBool = AtomicBool::new(false);
     if WAITS.swap(true, Ordering::SeqCst) {
         return;
     }
-    let app = app.clone();
+    let state = state.clone();
     thread::spawn(move || {
         loop {
             thread::sleep(AFTER);
             // Before it is done: what is cancelled from now on needs a new one.
             WAITS.store(false, Ordering::SeqCst);
-            if app.state::<Library>().while_idle(|| app.state::<Studio>().rest()) || WAITS.swap(true, Ordering::SeqCst) {
+            if state.library.while_idle(|| state.studio.rest()) || WAITS.swap(true, Ordering::SeqCst) {
                 return;
             }
         }
@@ -141,27 +137,21 @@ pub fn rest_later(app: &AppHandle) {
 }
 
 /// Lets the icon of the app blink when its window is behind others.
-pub fn call_the_user(app: &AppHandle) {
-    // Asked first: called from this thread, Windows would let it blink in front of the user too.
-    if let Some(window) = app.get_webview_window("main").filter(|window| !window.is_focused().unwrap_or(false)) {
-        let _ = window.request_user_attention(Some(UserAttentionType::Informational));
-    }
+pub fn call_the_user(state: &SharedState) {
+    state.call_the_user();
 }
 
 /// The bar on the icon of the app, for when its window is behind others. It goes away with the work, however that ends.
-struct Taskbar<'a>(&'a AppHandle);
+struct Taskbar<'a>(&'a SharedState);
 
 impl Taskbar<'_> {
-    fn show(&self, status: ProgressBarStatus, progress: Option<u64>) {
-        if let Some(window) = self.0.get_webview_window("main") {
-            let _ = window.set_progress_bar(ProgressBarState { status: Some(status), progress });
-        }
+    fn show(&self, progress: Option<u64>) {
+        self.0.set_taskbar_progress(progress);
     }
 }
 
 impl Drop for Taskbar<'_> {
     fn drop(&mut self) {
-        // Any number, even zero, would bring the bar back.
-        self.show(ProgressBarStatus::None, None);
+        self.show(None);
     }
 }

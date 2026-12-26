@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useFileDrop } from "@/hooks/use-file-drop";
 import type { Draft } from "@/hooks/use-text-draft";
 import { readDocument } from "@/lib/api";
+import { isTauri, pickBrowserFiles, uploadFiles } from "@/lib/bridge";
 import { errorMessage } from "@/lib/format";
 
 const EXTENSIONS = ["docx", "doc", "txt"];
@@ -90,8 +91,19 @@ export function TextSheet({ active, textarea, draft, onEdit, onReplace, onSelect
   });
 
   const browse = async () => {
-    const path = await open({ filters: [{ name: "Word và văn bản", extensions: EXTENSIONS }] });
-    if (path) await openFile(path);
+    if (isTauri) {
+      const path = await open({ filters: [{ name: "Word và văn bản", extensions: EXTENSIONS }] });
+      if (path) await openFile(path);
+      return;
+    }
+    const files = await pickBrowserFiles({ extensions: EXTENSIONS });
+    if (files.length === 0) return;
+    try {
+      const paths = await uploadFiles([files[0]]);
+      if (paths[0]) await openFile(paths[0]);
+    } catch (e) {
+      showError(errorMessage(e));
+    }
   };
 
   const paste = async () => {

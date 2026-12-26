@@ -1,5 +1,6 @@
 /** Typed wrappers around the Rust commands in `src-tauri/src/dubbing/film_commands.rs`. */
-import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
+import { invoke, isWeb } from "@/lib/bridge";
 import type { DeletedVideos, Dubbing, DubbingLanguage, DubbingSettings } from "@/lib/dubbing-api";
 
 export interface Film {
@@ -31,4 +32,12 @@ export const setEpisode = (id: string, episode: string) => invoke<Dubbing>("set_
 export const ungroupFilm = (id: string) => invoke<void>("ungroup_film", { id });
 /** Never the original videos. */
 export const deleteFilm = (id: string, withVideos: boolean) => invoke<DeletedVideos>("delete_dubbing_film", { id, withVideos });
-export const showFilmFolder = (id: string) => invoke<void>("show_film_folder", { id });
+export async function showFilmFolder(id: string): Promise<void> {
+  if (isWeb) {
+    const films = await listFilms();
+    const film = films.find((f) => f.id === id);
+    toast.info(film ? `Thư mục trên máy chủ: ${film.folder}` : "Thư mục nằm trên máy chủ Speech Bee.");
+    return;
+  }
+  return invoke<void>("show_film_folder", { id });
+}

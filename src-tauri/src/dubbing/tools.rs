@@ -2,6 +2,7 @@
 
 use super::{computer, project::Language};
 use crate::{
+    app_state::SharedState,
     commands::blocking,
     paths::DataRoot,
     pinned_tools::{Progress, Status, Tools},
@@ -14,7 +15,6 @@ use std::{
     },
     time::Instant,
 };
-use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tokio::sync::{watch, Mutex};
 
 pub static TOOLS: LazyLock<Tools> = LazyLock::new(|| Tools::new(include_str!("../../../dubbing-components.json")));
@@ -60,40 +60,62 @@ pub struct DubbingTools {
     shortcoming: Option<String>,
 }
 
-#[tauri::command]
-pub async fn dubbing_tools(app: AppHandle, language: Language) -> Result<DubbingTools, String> {
-    blocking(move || {
-        let root = app.state::<DataRoot>();
-        Ok(DubbingTools { status: tools_for(language).status(root.path()), shortcoming: computer::shortcoming() })
-    })
-    .await
+pub async fn dubbing_tools_core(state: SharedState, language: Language) -> Result<DubbingTools, String> {
+    blocking(move || Ok(DubbingTools { status: tools_for(language).status(state.root.path()), shortcoming: computer::shortcoming() })).await
 }
 
 /// Returns false when cancelled. What has arrived is kept for the next time.
-#[tauri::command]
-pub async fn install_dubbing_tools(app: AppHandle, root: State<'_, DataRoot>, installer: State<'_, Installer>, language: Language, on_progress: Channel<Progress>) -> Result<bool, String> {
-    let _busy = installer.busy.try_lock().map_err(|_| "Phần lồng tiếng đang được cài rồi.")?;
-    installer.cancelled.send_replace(false);
-    let program = tauri::process::current_binary(&app.env()).map_err(|e| e.to_string())?;
-    let runtime = program.parent().ok_or("Không rõ ứng dụng đang nằm ở đâu.")?;
+pub async fn install_dubbing_tools_core(
+    state: SharedState,
+    language: Language,
+    on_progress: impl Fn(Progress) + Send + Sync,
+) -> Result<bool, String> {
+    let _busy = state.installer.busy.try_lock().map_err(|_| "Phần lồng tiếng đang được cài rồi.")?;
+    state.installer.cancelled.send_replace(false);
+    let runtime = state.program.parent().ok_or("Không rõ ứng dụng đang nằm ở đâu.")?;
     let started = Instant::now();
     let next = AtomicU64::new(0);
     let report = |progress: Progress| {
-        // Chunks arrive far more often than the screen can show.
         let now = started.elapsed().as_millis() as u64;
         if now >= next.load(Ordering::Relaxed) || progress.done_bytes == progress.total_bytes {
             next.store(now + REPORT_EVERY_MS, Ordering::Relaxed);
-            let _ = on_progress.send(progress);
+            on_progress(progress);
         }
     };
     let other = if language == Language::Chinese { &TOOLS } else { &CHINESE_TOOLS };
-    tools_for(language).install(other, root.path(), runtime, installer.cancelled.subscribe(), report).await
+    tools_for(language).install(other, state.root.path(), runtime, state.installer.cancelled.subscribe(), report).await
 }
 
-#[tauri::command]
-pub fn cancel_dubbing_tools(installer: State<Installer>) {
-    installer.cancelled.send_replace(true);
+pub fn cancel_dubbing_tools_core(state: &SharedState) {
+    state.installer.cancelled.send_replace(true);
 }
+
+#[cfg(feature = "desktop")]
+mod desktop {
+    use super::*;
+    use tauri::{ipc::Channel, State};
+
+    #[tauri::command]
+    pub async fn dubbing_tools(state: State<'_, SharedState>, language: Language) -> Result<DubbingTools, String> {
+        dubbing_tools_core(state.inner().clone(), language).await
+    }
+
+    #[tauri::command]
+    pub async fn install_dubbing_tools(state: State<'_, SharedState>, language: Language, on_progress: Channel<Progress>) -> Result<bool, String> {
+        install_dubbing_tools_core(state.inner().clone(), language, move |p| {
+            let _ = on_progress.send(p);
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub fn cancel_dubbing_tools(state: State<SharedState>) {
+        cancel_dubbing_tools_core(&state);
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub use desktop::*;
 
 #[cfg(test)]
 mod tests {

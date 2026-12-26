@@ -1,10 +1,12 @@
 import { FileTextIcon } from "@phosphor-icons/react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect } from "react";
+import { toast } from "sonner";
 import { SegmentedChoice } from "@/components/segmented-choice";
 import { Button } from "@/components/ui/button";
+import { isTauri, pickBrowserFiles, uploadFiles } from "@/lib/bridge";
 import { type DubbingLanguage, languageName, type SubtitleSource, subtitlesBeside } from "@/lib/dubbing-api";
-import { fileName } from "@/lib/format";
+import { errorMessage, fileName } from "@/lib/format";
 
 const KINDS = [
   { id: "none", name: "Không có" },
@@ -36,8 +38,19 @@ export function SubtitleFileButton({ video, language, value, onChange }: { video
   }, [video, language, vietnamese]);
 
   const browse = async () => {
-    const path = await open({ filters: [{ name: "Phụ đề", extensions: ["srt", "vtt"] }] });
-    if (path) onChange({ ...value, path });
+    if (isTauri) {
+      const path = await open({ filters: [{ name: "Phụ đề", extensions: ["srt", "vtt"] }] });
+      if (path) onChange({ ...value, path });
+      return;
+    }
+    const files = await pickBrowserFiles({ extensions: ["srt", "vtt"] });
+    if (files.length === 0) return;
+    try {
+      const paths = await uploadFiles([files[0]]);
+      if (paths[0]) onChange({ ...value, path: paths[0] });
+    } catch (e) {
+      toast.error(errorMessage(e));
+    }
   };
 
   return (

@@ -1,13 +1,13 @@
 //! How much room everything the app keeps takes up.
 
 use crate::{
+    app_state::SharedState,
     commands::{blocking, explore},
     dubbing::library::{size_of_folder, Library},
     saved::Store,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,18 +63,24 @@ fn usage(folder: &Path, store: &Store, library: &Library) -> StorageUsage {
     }
 }
 
-#[tauri::command]
-pub async fn storage_usage(app: AppHandle) -> Result<StorageUsage, String> {
-    blocking(move || {
-        let folder = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-        Ok(usage(&folder, &app.state::<Store>(), &app.state::<Library>()))
-    })
-    .await
+pub async fn storage_usage_core(state: SharedState) -> Result<StorageUsage, String> {
+    blocking(move || Ok(usage(&state.data_dir, &state.store, &state.library))).await
 }
 
+pub async fn show_data_folder_core(state: SharedState) -> Result<(), String> {
+    blocking(move || explore(&state.data_dir, "")).await
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn show_data_folder(app: AppHandle) -> Result<(), String> {
-    blocking(move || explore(&app.path().app_local_data_dir().map_err(|e| e.to_string())?, "")).await
+pub async fn storage_usage(state: tauri::State<'_, SharedState>) -> Result<StorageUsage, String> {
+    storage_usage_core(state.inner().clone()).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn show_data_folder(state: tauri::State<'_, SharedState>) -> Result<(), String> {
+    show_data_folder_core(state.inner().clone()).await
 }
 
 #[cfg(test)]

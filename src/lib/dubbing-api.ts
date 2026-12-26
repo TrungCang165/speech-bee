@@ -1,5 +1,5 @@
 /** Typed wrappers around the Rust commands in `src-tauri/src/dubbing/commands.rs`. */
-import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { dubbedVideoUrl, invoke, invokeStream, isWeb, mediaUrl, openWebVideoPlayer, triggerDownloadUrl } from "./bridge.ts";
 import type { Clip } from "@/lib/api";
 import type { SubtitleLook } from "@/lib/dub-look";
 import type { Redo } from "@/lib/dub-redo";
@@ -197,17 +197,14 @@ export type LineEdit = { kind: "split"; index: number; at: number } | { kind: "j
 
 type OnProgress = (progress: DubbingProgress) => void;
 
-function progressChannel(onProgress: OnProgress) {
-  const channel = new Channel<DubbingProgress>();
-  channel.onmessage = onProgress;
-  return channel;
-}
-
 /** The next run reads the lines again whose words are read differently now. */
 export const readDubbingAgain = (id: string) => invoke<Dubbing>("read_dubbing_again", { id });
 
-export const fileUrl = (path: string) => convertFileSrc(path);
-export const soundUrl = ({ path, version }: { path: string; version: number }) => `${convertFileSrc(path)}?v=${version}`;
+export const fileUrl = (path: string) => mediaUrl(path);
+export const soundUrl = ({ path, version }: { path: string; version: number }) => {
+  const url = mediaUrl(path);
+  return `${url}${url.includes("?") ? "&" : "?"}v=${version}`;
+};
 
 /** The tools and models dubbing needs, which the user installs from inside the app. */
 export interface DubbingTools {
@@ -228,9 +225,7 @@ export const cancelDubbingTools = () => invoke<void>("cancel_dubbing_tools");
 
 /** Resolves to false when it was stopped. The next call goes on from there. */
 export function installDubbingTools(language: DubbingLanguage, onProgress: (progress: ToolsProgress) => void) {
-  const channel = new Channel<ToolsProgress>();
-  channel.onmessage = onProgress;
-  return invoke<boolean>("install_dubbing_tools", { language, onProgress: channel });
+  return invokeStream<boolean, ToolsProgress>("install_dubbing_tools", { language }, onProgress);
 }
 export const listDubbings = () => invoke<DubbingSummary[]>("list_dubbings");
 /** Fails when the video cannot be dubbed, and says why. */
@@ -265,12 +260,26 @@ export const deleteDubbingAndVideos = (id: string) => invoke<DeletedVideos>("del
 export const trimDubbing = (id: string) => invoke<number>("trim_dubbing", { id });
 export const cancelDubbing = () => invoke<void>("cancel_dubbing");
 export const previewDubbingLine = (text: string, voice: string) => invoke<Clip>("preview_dubbing_line", { text, voice });
-export const showDubbedVideo = (id: string) => invoke<void>("show_dubbed_video", { id });
-export const playDubbedVideo = (id: string) => invoke<void>("play_dubbed_video", { id });
+
+export async function showDubbedVideo(id: string): Promise<void> {
+  if (isWeb) {
+    triggerDownloadUrl(dubbedVideoUrl(id, true));
+    return;
+  }
+  return invoke<void>("show_dubbed_video", { id });
+}
+
+export async function playDubbedVideo(id: string): Promise<void> {
+  if (isWeb) {
+    openWebVideoPlayer(id);
+    return;
+  }
+  return invoke<void>("play_dubbed_video", { id });
+}
 
 /** Makes the sound if there is to be one, and with `write` also the video, next to the original. Stops after the translation when that is not approved. Resolves to null when cancelled. */
 export const runDubbing = (id: string, write: boolean, onProgress: OnProgress) =>
-  invoke<Dubbing | null>("run_dubbing", { id, write, onProgress: progressChannel(onProgress) });
+  invokeStream<Dubbing | null, DubbingProgress>("run_dubbing", { id, write }, onProgress);
 /** How many lines were read before the approval. */
 export interface ReadAhead {
   done: number;
@@ -278,13 +287,11 @@ export interface ReadAhead {
 }
 /** Reads the translation while it waits for the approval. It stops for everything else, and calling it again starts it anew. Resolves to whether it came to the end. */
 export function readDubbingAhead(id: string, onProgress: (progress: ReadAhead) => void) {
-  const channel = new Channel<ReadAhead>();
-  channel.onmessage = onProgress;
-  return invoke<boolean>("read_dubbing_ahead", { id, onProgress: channel });
+  return invokeStream<boolean, ReadAhead>("read_dubbing_ahead", { id }, onProgress);
 }
 /** Makes the video again with all changes: over the last one, or beside it under a new name. Resolves to null when cancelled. */
 export const remakeDubbing = (id: string, replace: boolean, onProgress: OnProgress) =>
-  invoke<Dubbing | null>("remake_dubbing", { id, replace, onProgress: progressChannel(onProgress) });
-/** Asks where to save first. Resolves to null when that or the export is cancelled. */
+  invokeStream<Dubbing | null, DubbingProgress>("remake_dubbing", { id, replace }, onProgress);
+/** Asks where to save first on desktop, or writes a new file beside the original on web. Resolves to null when cancelled. */
 export const exportDubbing = (id: string, adds: VideoAdds, burnSubtitles: boolean, onProgress: OnProgress) =>
-  invoke<Dubbing | null>("export_dubbing", { id, adds, burnSubtitles, onProgress: progressChannel(onProgress) });
+  invokeStream<Dubbing | null, DubbingProgress>("export_dubbing", { id, adds, burnSubtitles }, onProgress);

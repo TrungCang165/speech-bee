@@ -1,15 +1,17 @@
 mod activity;
 mod ai_components;
 mod app_log;
+pub mod app_state;
 mod audio;
 mod commands;
 mod document;
-mod dubbing;
+pub mod dubbing;
 mod ffmpeg;
 mod http;
 mod paths;
 mod pinned_tools;
 mod pronunciation;
+pub mod runtime;
 mod saved;
 mod sidecar;
 mod speech;
@@ -20,11 +22,15 @@ mod text_chunks;
 mod tts;
 mod updates;
 mod vietnote_text;
+#[cfg(feature = "web")]
+pub mod web;
 
-use std::{fs, process::ExitCode};
-use tauri::{webview::PageLoadEvent, Manager, RunEvent, WebviewWindowBuilder};
+#[cfg(feature = "desktop")]
+pub fn run() -> std::process::ExitCode {
+    use app_state::{AppState, SharedState};
+    use std::process::ExitCode;
+    use tauri::{webview::PageLoadEvent, Manager, RunEvent, WebviewWindowBuilder};
 
-pub fn run() -> ExitCode {
     // The app also starts itself as a helper without a window.
     if let Some(done) = dubbing::remove_voice::run_as_helper() {
         return done;
@@ -41,43 +47,22 @@ pub fn run() -> ExitCode {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle();
-            let logs = app.path().app_log_dir()?;
-            fs::create_dir_all(&logs)?;
-            app_log::start(&logs);
-            // Clips are temporary. Readings move from here to the saved ones as soon as they are finished.
-            let cache = paths::audio_cache(handle)?;
-            let _ = fs::remove_dir_all(&cache);
-            fs::create_dir_all(&cache)?;
-
-            let root = paths::DataRoot::locate(handle)?;
-            // Before the engine starts: undo a replacement that was cut off, by a power failure for example.
-            ai_components::recover(&root);
-            app.manage(saved::Store::open(&app.path().app_local_data_dir()?));
-            app.manage(activity::Activity::default());
-            app.manage(updates::Updates::default());
-            let tts = tts::TtsEngine::new(root.clone(), logs.join("tts-engine.log"));
-            // Before the engine starts and while no command runs, so that no voice is being made or deleted.
-            // The app works without it, and the next start tries again.
-            let _ = app.state::<saved::Store>().match_own_voices(&tts.own_voices());
-            app.manage(tts);
-            app.manage(commands::SpeechCancels::default());
-            app.manage(stt::SttEngine::default());
-            let projects = paths::dubbing_projects(handle)?;
+            let data_dir = app.path().app_local_data_dir()?;
+            let cache_dir = app.path().app_cache_dir()?;
+            let log_dir = app.path().app_log_dir()?;
             let program = tauri::process::current_binary(&app.env())?;
-            app.manage(dubbing::studio::Studio::new(root.clone(), projects.clone(), &logs, program));
-            app.manage(dubbing::library::Library::new(projects));
-            app.manage(dubbing::tools::Installer::default());
-            app.manage(root);
-            app.manage(dubbing::queue_worker::Queue::default());
-            // Before the queue can work. The app works without it, and the next start tries again.
-            let _ = dubbing::film::match_films(&app.state::<saved::Store>(), &app.state::<dubbing::library::Library>());
-            dubbing::queue_worker::start(handle);
+            let state = AppState::init(data_dir, cache_dir, log_dir, program).map_err(std::io::Error::other)?;
+            state.attach_tauri(handle.clone());
+            dubbing::queue_worker::start(&state);
+            app.manage(state.clone());
+            app.manage(updates::Updates::default());
 
             // Windows made from the configuration alone ask for permission on every paste button click.
             let window = app.config().app.windows.first().ok_or("no window configured")?.clone();
             // There before the page is drawn, or it would show up in the wrong theme for a moment.
-            let settings = serde_json::to_string(&app.state::<saved::Store>().settings())?;
-            WebviewWindowBuilder::from_config(handle, &window)?.enable_clipboard_access()
+            let settings = serde_json::to_string(&state.store.settings())?;
+            WebviewWindowBuilder::from_config(handle, &window)?
+                .enable_clipboard_access()
                 .initialization_script(format!("window.__SPEECH_BEE_SETTINGS__ = {settings};"))
                 // F5 and the like would lose typed text and the sight of running work.
                 .browser_accelerator_keys(false)
@@ -87,8 +72,8 @@ pub fn run() -> ExitCode {
         .on_page_load(|webview, page| {
             // A page that starts anew knows nothing about running work, so it could neither show nor stop it.
             // What is done stays saved.
-            if let (PageLoadEvent::Started, Some(library)) = (page.event(), webview.try_state::<dubbing::library::Library>()) {
-                library.cancel();
+            if let (PageLoadEvent::Started, Some(state)) = (page.event(), webview.try_state::<SharedState>()) {
+                state.library.cancel();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -190,9 +175,7 @@ pub fn run() -> ExitCode {
         .expect("cannot start Speech Bee")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                app.state::<tts::TtsEngine>().shutdown();
-                app.state::<saved::Store>().close();
-                app_log::close();
+                app.state::<SharedState>().shutdown();
             }
         });
     ExitCode::SUCCESS

@@ -1,4 +1,4 @@
-import { CheckIcon, CopyIcon, FilmSlateIcon, FolderOpenIcon, PencilSimpleIcon, PlayIcon } from "@phosphor-icons/react";
+import { CheckIcon, CopyIcon, DownloadSimpleIcon, FilmSlateIcon, FolderOpenIcon, PencilSimpleIcon, PlayIcon } from "@phosphor-icons/react";
 import { cn } from "cn";
 import { m } from "motion/react";
 import { type ReactNode, useState } from "react";
@@ -7,6 +7,7 @@ import { DubExport } from "@/components/dub-export";
 import { SPRING_POP } from "@/components/motion-primitives";
 import { Button } from "@/components/ui/button";
 import type { Voice } from "@/lib/api";
+import { isWeb } from "@/lib/bridge";
 import { DUB_COLUMNS, DUB_PICTURE_HEIGHT } from "@/lib/dub-layout";
 import { hasSubtitles, hasVoice, RESULTS } from "@/lib/dub-result";
 import { type Dubbing, fileUrl, playDubbedVideo, showDubbedVideo, type VideoAdds } from "@/lib/dubbing-api";
@@ -70,7 +71,15 @@ export function DubDone({ project, voices, onEdit, onExport }: Props) {
         </dl>
         <div className="grid gap-2.5">
           <Button className="h-11 text-base" onClick={() => open(showDubbedVideo(id))}>
-            <FolderOpenIcon weight="fill" className="size-5" /> Mở thư mục chứa video
+            {isWeb ? (
+              <>
+                <DownloadSimpleIcon weight="fill" className="size-5" /> Tải video về máy
+              </>
+            ) : (
+              <>
+                <FolderOpenIcon weight="fill" className="size-5" /> Mở thư mục chứa video
+              </>
+            )}
           </Button>
           <div className="grid grid-cols-2 gap-2.5">
             <Button variant="outline" size="lg" onClick={() => open(playDubbedVideo(id))}>

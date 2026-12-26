@@ -42,7 +42,7 @@ pub fn note(kind: &str, message: &str) {
 }
 
 /// An error in the page.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn log_page_error(message: String) {
     note("page", &message);
 }

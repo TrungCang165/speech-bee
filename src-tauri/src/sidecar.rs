@@ -143,7 +143,7 @@ impl Sidecar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tauri::async_runtime::block_on;
+    use crate::runtime::block_on;
 
     #[test]
     fn a_program_that_exits_at_once_is_reported_quickly() {

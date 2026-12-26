@@ -1,5 +1,5 @@
 /** Typed wrappers around the Rust commands in `src-tauri/src/commands.rs`. */
-import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { downloadBlob, invoke, invokeStream, isWeb, mediaUrl, triggerDownloadUrl } from "./bridge.ts";
 import type { SavedReading, SavedTranscript } from "@/lib/saved-api";
 
 export type Region = "Bắc" | "Trung" | "Nam";
@@ -81,7 +81,7 @@ export interface AppStatus {
   sttInstalled: SttModel[];
 }
 
-export const clipUrl = (clip: Clip) => convertFileSrc(clip.path);
+export const clipUrl = (clip: Clip) => mediaUrl(clip.path);
 
 export const appStatus = () => invoke<AppStatus>("app_status");
 export const listVoices = () => invoke<VoiceList>("list_voices");
@@ -95,11 +95,24 @@ export const renameVoice = (id: string, name: string) => invoke<void>("rename_vo
 export type VoiceMarks = Partial<Pick<Voice, "favorite" | "hidden">>;
 export const markVoice = (id: string, marks: VoiceMarks) => invoke<void>("mark_voice", { id, ...marks });
 export const deleteVoice = (id: string) => invoke<void>("delete_voice", { id });
-/** Resolves to false when the user cancels the save dialog. */
-export const exportAudio = (clip: Pick<Clip, "path">, fileName: string) =>
-  invoke<boolean>("export_audio", { clip: clip.path, fileName });
-export const exportText = (text: string, fileName: string) =>
-  invoke<boolean>("export_text", { text, fileName });
+
+/** Resolves to false when the user cancels the save dialog. In web mode triggers a browser download. */
+export async function exportAudio(clip: Pick<Clip, "path">, fileName: string): Promise<boolean> {
+  if (isWeb) {
+    const url = `/api/export/audio?clip=${encodeURIComponent(clip.path)}&fileName=${encodeURIComponent(fileName)}`;
+    triggerDownloadUrl(url, fileName.toLowerCase().endsWith(".wav") ? fileName : `${fileName}.wav`);
+    return true;
+  }
+  return invoke<boolean>("export_audio", { clip: clip.path, fileName });
+}
+
+export async function exportText(text: string, fileName: string): Promise<boolean> {
+  if (isWeb) {
+    downloadBlob(text, fileName.toLowerCase().endsWith(".txt") ? fileName : `${fileName}.txt`);
+    return true;
+  }
+  return invoke<boolean>("export_text", { text, fileName });
+}
 
 /** Resolves to null when `cancelSpeech` was called meanwhile. */
 export function synthesize(
@@ -110,15 +123,11 @@ export function synthesize(
   saveAs: string | null = null,
   onProgress: (progress: SpeechProgress) => void = () => {},
 ) {
-  const channel = new Channel<SpeechProgress>();
-  channel.onmessage = onProgress;
-  return invoke<Speech | null>("synthesize", { text, voice, speed, saveAs, onProgress: channel });
+  return invokeStream<Speech | null, SpeechProgress>("synthesize", { text, voice, speed, saveAs }, onProgress);
 }
 
 export function transcribe(path: string, model: SttModel, onProgress: (done: number) => void) {
-  const channel = new Channel<number>();
-  channel.onmessage = onProgress;
-  return invoke<SavedTranscript & { notSaved: string | null }>("transcribe", { path, model, onProgress: channel });
+  return invokeStream<SavedTranscript & { notSaved: string | null }, number>("transcribe", { path, model }, onProgress);
 }
 
 /** The speech engine or one model, as this version of the app needs it. */
@@ -145,13 +154,9 @@ export const cancelDownload = () => invoke<void>("cancel_download");
 export const installAppUpdate = () => invoke<void>("install_app_update");
 
 export function installAiComponents(onProgress: (progress: InstallProgress) => void) {
-  const channel = new Channel<InstallProgress>();
-  channel.onmessage = onProgress;
-  return invoke<boolean>("install_ai_components", { onProgress: channel });
+  return invokeStream<boolean, InstallProgress>("install_ai_components", {}, onProgress);
 }
 
 export function downloadAppUpdate(onProgress: (share: number) => void) {
-  const channel = new Channel<number>();
-  channel.onmessage = onProgress;
-  return invoke<boolean>("download_app_update", { onProgress: channel });
+  return invokeStream<boolean, number>("download_app_update", {}, onProgress);
 }

@@ -6,7 +6,7 @@ use crate::dubbing::{
 };
 use crate::pronunciation::{table, SavedWord, Word};
 use std::{cell::RefCell, path::PathBuf};
-use tauri::async_runtime::block_on;
+use crate::runtime::block_on;
 
 /// Reads 0.3 seconds for each word, with silence at both ends like the real engine.
 #[derive(Default)]

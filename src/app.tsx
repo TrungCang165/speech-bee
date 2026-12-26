@@ -2,8 +2,11 @@ import { ArrowsClockwiseIcon, FilmSlateIcon, GearSixIcon, HardDrivesIcon, Microp
 import { domMax, LazyMotion, MotionConfig } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { type NavItem, Sidebar } from "@/components/sidebar";
+import { ServerFsPickerHost } from "@/components/server-fs-dialog";
 import { UpdateNotice } from "@/components/update-notice";
 import { Toaster } from "@/components/ui/sonner";
+import { WebVideoPlayerHost } from "@/components/web-video-dialog";
+import { isWeb } from "@/lib/bridge";
 import { useReadings } from "@/hooks/use-readings";
 import { useSettings } from "@/hooks/use-settings";
 import { useStoredState } from "@/hooks/use-stored-state";
@@ -206,6 +209,12 @@ export function App() {
             </div>
           </main>
           <Toaster theme={settings.shownTheme} position="top-center" />
+          {isWeb && (
+            <>
+              <ServerFsPickerHost />
+              <WebVideoPlayerHost />
+            </>
+          )}
         </div>
       </LazyMotion>
     </MotionConfig>

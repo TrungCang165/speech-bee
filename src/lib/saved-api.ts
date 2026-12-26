@@ -1,5 +1,5 @@
 /** What the app keeps for the user. Rust commands in `src-tauri/src/saved/commands.rs`. */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/bridge";
 import type { SttModel, Transcript } from "@/lib/api";
 import type { DubbingLanguage, VideoName } from "@/lib/dubbing-api";
 

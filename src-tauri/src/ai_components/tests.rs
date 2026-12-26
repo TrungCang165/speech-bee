@@ -5,7 +5,7 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
-use tauri::async_runtime::block_on;
+use crate::runtime::block_on;
 
 struct TempRoot(PathBuf);
 

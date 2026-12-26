@@ -1,7 +1,7 @@
 use super::*;
 use crate::dubbing::tools::{CHINESE_TOOLS, TOOLS};
 use sha2::{Digest, Sha256};
-use tauri::async_runtime::block_on;
+use crate::runtime::block_on;
 
 /// With letters that only exist in Vietnamese, as in many user names.
 struct Temp(PathBuf);

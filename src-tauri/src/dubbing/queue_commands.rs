@@ -4,24 +4,20 @@ use super::{
     commands::{make_project, Called},
     edit::Settings,
     film::{check_episode, episodes, film_name, folder_for},
-    library::Library,
     project::{with_names, Adds, Language, Name, Project, Step},
-    queue_worker::{entries, tell, view, Queue, QueueView},
-    studio::Studio,
+    queue_worker::{entries, tell, view, QueueView},
     subtitle_file::SubtitleFile,
     tools::check_models,
     video_names::{digits_for, Episode},
     write_video::is_same_file,
 };
-use crate::{commands::blocking, paths::DataRoot, saved::{films::Film, Store}};
+use crate::{app_state::SharedState, commands::blocking, saved::{films::Film, Store}};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, State};
 
 /// The queue, with pictures the window may show.
-#[tauri::command]
-pub async fn dubbing_queue(app: AppHandle) -> Result<QueueView, String> {
-    blocking(move || Ok(view(&app))).await
+pub async fn dubbing_queue_core(state: SharedState) -> Result<QueueView, String> {
+    blocking(move || Ok(view(&state))).await
 }
 
 /// A name the app gives its own videos, such as `Tập 1 (tiếng Việt 2)`.
@@ -50,8 +46,7 @@ pub struct FoundVideos {
 
 /// The videos among these files and right inside these folders. Finished ones lie beside the originals, and are left out
 /// of folders.
-#[tauri::command]
-pub async fn videos_in(paths: Vec<PathBuf>) -> Result<FoundVideos, String> {
+pub async fn videos_in_core(paths: Vec<PathBuf>) -> Result<FoundVideos, String> {
     blocking(move || Ok(find_videos(paths))).await
 }
 
@@ -89,10 +84,10 @@ impl<'a> Sharing<'a> {
 
     /// Those that would change: not approved yet, and episodes of the same film. Without a film: others in the queue
     /// without one.
-    fn others(&self, app: &AppHandle) -> Vec<Project> {
+    fn others(&self, state: &SharedState) -> Vec<Project> {
         let all = match self.film {
-            Some(film) => episodes(&app.state::<Library>(), film),
-            None => entries(app).into_iter().filter_map(|entry| entry.project).filter(|project| project.film.is_none()).collect(),
+            Some(film) => episodes(&state.library, film),
+            None => entries(state).into_iter().filter_map(|entry| entry.project).filter(|project| project.film.is_none()).collect(),
         };
         all.into_iter().filter(|project| self.fits(project)).collect()
     }
@@ -102,23 +97,23 @@ impl<'a> Sharing<'a> {
     }
 
     /// What was translated without them is translated again, but not what the user wrote.
-    pub fn give(&self, app: &AppHandle) {
-        let (library, queue) = (app.state::<Library>(), app.state::<Queue>());
-        for other in self.others(app) {
+    pub fn give(&self, state: &SharedState) {
+        let (library, queue) = (&state.library, &state.queue);
+        for other in self.others(state) {
             let take = |project: &mut Project| {
                 project.take_names(self.names, self.notes);
                 Ok(())
             };
             if library.change(&other.id, take).is_err() {
-                queue.give_names(app, &other.id, self.names, self.notes, other.next_step() == Some(Step::Translate));
+                queue.give_names(state, &other.id, self.names, self.notes, other.next_step() == Some(Step::Translate));
             }
         }
         queue.look();
-        tell(app);
+        tell(state);
     }
 
-    pub fn count(&self, app: &AppHandle) -> usize {
-        self.others(app).len()
+    pub fn count(&self, state: &SharedState) -> usize {
+        self.others(state).len()
     }
 
     /// The film with these names for its later episodes. `None` when it has them all, or there is none.
@@ -141,26 +136,24 @@ pub struct WithoutNames {
     later: bool,
 }
 
-#[tauri::command]
-pub async fn count_without_names(app: AppHandle, id: String) -> Result<WithoutNames, String> {
+pub async fn count_without_names_core(state: SharedState, id: String) -> Result<WithoutNames, String> {
     blocking(move || {
-        let source = Project::open(&app.state::<Library>().projects, &id)?;
+        let source = Project::open(&state.library.projects, &id)?;
         let sharing = Sharing::of(&source);
-        Ok(WithoutNames { videos: sharing.count(&app), later: sharing.film_with(&app.state::<Store>()).is_some() })
+        Ok(WithoutNames { videos: sharing.count(&state), later: sharing.film_with(&state.store).is_some() })
     })
     .await
 }
 
 /// Gives them these names and notes.
-#[tauri::command]
-pub async fn share_names(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn share_names_core(state: SharedState, id: String) -> Result<(), String> {
     blocking(move || {
-        let source = Project::open(&app.state::<Library>().projects, &id)?;
-        let (sharing, store) = (Sharing::of(&source), app.state::<Store>());
-        if let Some(Film { id, settings: Some(settings), .. }) = sharing.film_with(&store) {
-            store.set_film_settings(&id, &settings)?;
+        let source = Project::open(&state.library.projects, &id)?;
+        let sharing = Sharing::of(&source);
+        if let Some(Film { id, settings: Some(settings), .. }) = sharing.film_with(&state.store) {
+            state.store.set_film_settings(&id, &settings)?;
         }
-        sharing.give(&app);
+        sharing.give(&state);
         Ok(())
     })
     .await
@@ -215,24 +208,28 @@ fn film_for(store: &Store, wanted: ForFilm, videos: &[NewVideo], language: Langu
     Ok((film, true))
 }
 
-/// Makes a project for each video, all with the same settings, puts them at the end of the queue and lets it go on.
-/// `subtitles` are looked for beside each video.
-/// With a `film` they are its episodes. One that the film has already is refused.
-/// With `after_first` the others are only translated when the user approved the first one.
-#[tauri::command]
-pub async fn add_to_dubbing_queue(app: AppHandle, videos: Vec<NewVideo>, film: Option<ForFilm>, language: Language, settings: Settings, stop_for_review: bool, after_first: bool, subtitles: Option<SubtitleFile>) -> Result<Added, String> {
+#[allow(clippy::too_many_arguments)]
+pub async fn add_to_dubbing_queue_core(
+    state: SharedState,
+    videos: Vec<NewVideo>,
+    film: Option<ForFilm>,
+    language: Language,
+    settings: Settings,
+    stop_for_review: bool,
+    after_first: bool,
+    subtitles: Option<SubtitleFile>,
+) -> Result<Added, String> {
     blocking(move || {
-        check_models(&app.state::<DataRoot>(), language)?;
-        let (store, library, queue) = (app.state::<Store>(), app.state::<Library>(), app.state::<Queue>());
+        check_models(&state.root, language)?;
+        let (store, library, queue) = (&state.store, &state.library, &state.queue);
         let projects = &library.projects;
         let known = store.dubbing_queue()?;
         let mut known: Vec<PathBuf> = known.iter().filter_map(|place| Project::open(projects, &place.id).ok()).map(|project| project.video).collect();
         let mut added = Added { ids: Vec::new(), refused: Vec::new(), lacks_space: None };
-        let (film, is_new) = film.map(|film| film_for(&store, film, &videos, language, &settings)).transpose()?.unzip();
-        let mut there = film.as_ref().map(|film| episodes(&library, &film.id)).unwrap_or_default();
+        let (film, is_new) = film.map(|film| film_for(store, film, &videos, language, &settings)).transpose()?.unzip();
+        let mut there = film.as_ref().map(|film| episodes(library, &film.id)).unwrap_or_default();
         for NewVideo { path: video, name, episode } in videos {
             let called = match &film {
-                // In a film it is known also when it left the queue, and as which episode.
                 Some(film) => episode.unwrap_or_default().parse().and_then(|episode| {
                     let film = film.with(episode);
                     check_episode(&there, &film, &video).map(|()| Called::Episode(film))
@@ -243,7 +240,7 @@ pub async fn add_to_dubbing_queue(app: AppHandle, videos: Vec<NewVideo>, film: O
                 if known.iter().any(|other| is_same_file(other, &video)) {
                     return Err("Video này đã có trong hàng đợi.".to_owned());
                 }
-                let project = make_project(&app, video.clone(), called, language, settings.clone(), stop_for_review, subtitles.clone())?;
+                let project = make_project(&state, video.clone(), called, language, settings.clone(), stop_for_review, subtitles.clone())?;
                 there.push(project.clone());
                 Ok(project)
             });
@@ -251,13 +248,12 @@ pub async fn add_to_dubbing_queue(app: AppHandle, videos: Vec<NewVideo>, film: O
                 Ok(id) => {
                     added.ids.push(id);
                     known.push(video);
-                    // Work can begin while the others are still looked at. The user may stop it meanwhile.
                     if added.ids.len() == 1 {
                         queue.go();
                     } else {
                         queue.look();
                     }
-                    tell(&app);
+                    tell(&state);
                 }
                 Err(reason) => added.refused.push(Refused { video, reason }),
             }
@@ -265,71 +261,130 @@ pub async fn add_to_dubbing_queue(app: AppHandle, videos: Vec<NewVideo>, film: O
         if let (Some(film), Some(true), true) = (film, is_new, added.ids.is_empty()) {
             store.remove_film(&film.id)?;
         }
-        added.lacks_space = lacks_space(&app, projects)?;
+        added.lacks_space = lacks_space(&state, projects)?;
         Ok(added)
     })
     .await
 }
 
 /// Each video alone may still fit where all of them do not.
-fn lacks_space(app: &AppHandle, projects: &Path) -> Result<Option<String>, String> {
-    let queue = app.state::<Store>().dubbing_queue()?;
+fn lacks_space(state: &SharedState, projects: &Path) -> Result<Option<String>, String> {
+    let queue = state.store.dubbing_queue()?;
     let left: Vec<_> = queue.iter().filter(|place| place.problem.is_none()).filter_map(|place| Project::open(projects, &place.id).ok()).collect();
-    Ok(app.state::<Studio>().check_space_for_all(&left).err())
+    Ok(state.studio.check_space_for_all(&left).err())
 }
 
-#[tauri::command]
-pub fn start_dubbing_queue(app: AppHandle, queue: State<Queue>) {
-    queue.go();
-    tell(&app);
+pub fn start_dubbing_queue_core(state: &SharedState) {
+    state.queue.go();
+    tell(state);
 }
 
-/// Stops within a few seconds. What the step it is at has not saved is done again later.
-#[tauri::command]
-pub fn pause_dubbing_queue(app: AppHandle, queue: State<Queue>) {
-    queue.pause();
-    tell(&app);
+pub fn pause_dubbing_queue_core(state: &SharedState) {
+    state.queue.pause();
+    tell(state);
 }
 
-/// These come first, in this order.
-#[tauri::command]
-pub async fn order_dubbing_queue(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+pub async fn order_dubbing_queue_core(state: SharedState, ids: Vec<String>) -> Result<(), String> {
     blocking(move || {
-        app.state::<Store>().order_queue(&ids)?;
-        tell(&app);
+        state.store.order_queue(&ids)?;
+        tell(&state);
         Ok(())
     })
     .await
 }
 
-/// The dubbing itself stays, with all that was done.
-#[tauri::command]
-pub async fn remove_from_dubbing_queue(app: AppHandle, id: String) -> Result<(), String> {
-    blocking(move || leave_queue(&app, &id)).await
+pub async fn remove_from_dubbing_queue_core(state: SharedState, id: String) -> Result<(), String> {
+    blocking(move || leave_queue(&state, &id)).await
 }
 
 /// Before a dubbing is deleted too: its place would lead nowhere.
-pub fn leave_queue(app: &AppHandle, id: &str) -> Result<(), String> {
-    app.state::<Store>().remove_from_queue(id)?;
-    let queue = app.state::<Queue>();
-    queue.leave(id);
+pub fn leave_queue(state: &SharedState, id: &str) -> Result<(), String> {
+    state.store.remove_from_queue(id)?;
+    state.queue.leave(id);
     // Others may have waited for its approval.
-    queue.look();
-    tell(app);
+    state.queue.look();
+    tell(state);
     Ok(())
 }
 
-/// Takes one that failed in again.
-#[tauri::command]
-pub async fn retry_in_dubbing_queue(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn retry_in_dubbing_queue_core(state: SharedState, id: String) -> Result<(), String> {
     blocking(move || {
-        app.state::<Store>().set_queue_problem(&id, None)?;
-        app.state::<Queue>().go();
-        tell(&app);
+        state.store.set_queue_problem(&id, None)?;
+        state.queue.go();
+        tell(&state);
         Ok(())
     })
     .await
 }
+
+#[cfg(feature = "desktop")]
+mod desktop {
+    use super::*;
+    use tauri::State;
+
+    #[tauri::command]
+    pub async fn dubbing_queue(state: State<'_, SharedState>) -> Result<QueueView, String> {
+        dubbing_queue_core(state.inner().clone()).await
+    }
+
+    #[tauri::command]
+    pub async fn videos_in(paths: Vec<PathBuf>) -> Result<FoundVideos, String> {
+        videos_in_core(paths).await
+    }
+
+    #[tauri::command]
+    pub async fn count_without_names(state: State<'_, SharedState>, id: String) -> Result<WithoutNames, String> {
+        count_without_names_core(state.inner().clone(), id).await
+    }
+
+    #[tauri::command]
+    pub async fn share_names(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+        share_names_core(state.inner().clone(), id).await
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_to_dubbing_queue(
+        state: State<'_, SharedState>,
+        videos: Vec<NewVideo>,
+        film: Option<ForFilm>,
+        language: Language,
+        settings: Settings,
+        stop_for_review: bool,
+        after_first: bool,
+        subtitles: Option<SubtitleFile>,
+    ) -> Result<Added, String> {
+        add_to_dubbing_queue_core(state.inner().clone(), videos, film, language, settings, stop_for_review, after_first, subtitles).await
+    }
+
+    #[tauri::command]
+    pub fn start_dubbing_queue(state: State<SharedState>) {
+        start_dubbing_queue_core(&state);
+    }
+
+    #[tauri::command]
+    pub fn pause_dubbing_queue(state: State<SharedState>) {
+        pause_dubbing_queue_core(&state);
+    }
+
+    #[tauri::command]
+    pub async fn order_dubbing_queue(state: State<'_, SharedState>, ids: Vec<String>) -> Result<(), String> {
+        order_dubbing_queue_core(state.inner().clone(), ids).await
+    }
+
+    #[tauri::command]
+    pub async fn remove_from_dubbing_queue(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+        remove_from_dubbing_queue_core(state.inner().clone(), id).await
+    }
+
+    #[tauri::command]
+    pub async fn retry_in_dubbing_queue(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+        retry_in_dubbing_queue_core(state.inner().clone(), id).await
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub use desktop::*;
 
 #[cfg(test)]
 mod tests {

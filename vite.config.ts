@@ -10,6 +10,12 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    proxy: {
+      "/api": {
+        target: process.env.SPEECH_BEE_API_URL ?? "http://127.0.0.1:3000",
+        changeOrigin: true,
+      },
+    },
     // Rust output and multi-hundred-MB models must not trigger page reloads.
     watch: { ignored: ["**/src-tauri/**", "**/engines/**", "**/models/**", "**/outputs/**", "**/tools/**", "**/.update/**"] },
   },
